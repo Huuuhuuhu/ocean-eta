@@ -15,7 +15,25 @@ from app.parser import (
     parse_workbook_bytes,
     verify_iso6346,
 )
-from app.tracker import infer_carrier_from_hints
+from app.tracker import infer_carrier_from_hints, _parse_apify_item
+
+
+def test_apify_four_carrier_schemas():
+    # OOCL schema
+    oocl = _parse_apify_item("OOCU8041310", {"found": True, "arrivalTime": "2027-01-05T10:00:00", "vesselName": "OOCL FRANCE", "voyage": "051W", "portOfDischarge": "Rotterdam"}, carrier_label="OOCL")
+    assert oocl is not None and oocl.latest_eta == "2027-01-05" and oocl.port_of_discharge == "Rotterdam"
+
+    # CMA CGM schema
+    cma = _parse_apify_item("CMAU6561024", {"eta": "2027-02-08", "dischargePort": "Hamburg", "vessel": "CMA CGM LOUVRE", "voyage": "01W", "status": "In transit"}, carrier_label="CMA CGM")
+    assert cma is not None and cma.latest_eta == "2027-02-08" and cma.port_of_discharge == "Hamburg"
+
+    # Evergreen schema
+    eg = _parse_apify_item("EGSU9532736", {"date": "2027-01-29", "location": "Antwerp", "latestStatus": "Discharged", "vessel": "EVER ALOT", "voyage": "06W", "delivered": True}, carrier_label="Evergreen")
+    assert eg is not None and eg.latest_eta == "2027-01-29" and eg.is_actual_arrival is True
+
+    # COSCO schema
+    cosco = _parse_apify_item("CSNU6373758", {"eta": "2027-01-10T00:00:00.000Z", "portOfDischarge": "Gdansk", "vessel": "COSCO PISCES", "voyage": "029W", "latestStatus": "Loaded"}, carrier_label="COSCO")
+    assert cosco is not None and cosco.latest_eta == "2027-01-10" and cosco.is_actual_arrival is False
 
 
 def test_kdocs_sid_extraction():

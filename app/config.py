@@ -1,4 +1,4 @@
-"""Runtime configuration loaded strictly from environment variables.
+"""Runtime configuration loaded from environment variables (or gitignored local `.env` in dev).
 
 Follows `server-port-deploy` rules:
 - No secrets hardcoded in code, git, or frontend bundles.
@@ -9,7 +9,18 @@ from __future__ import annotations
 import os
 import secrets
 from dataclasses import dataclass
+from pathlib import Path
 
+try:
+    from dotenv import load_dotenv
+except ImportError:  # pragma: no cover
+    load_dotenv = None  # type: ignore[assignment]
+
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if load_dotenv is not None and os.environ.get("OCEAN_ETA_ENV", "dev").strip().lower() != "prod":
+    _dotenv_path = _PROJECT_ROOT / ".env"
+    if _dotenv_path.is_file():
+        load_dotenv(_dotenv_path, override=False)
 
 _FALLBACK_SESSION_SECRET = secrets.token_hex(32)
 
@@ -28,7 +39,6 @@ class Settings:
     apify_evergreen_actor: str
     kdocs_wps_sid: str
     default_kdocs_url: str
-    allow_local_key_test: bool
 
 
 def load_settings() -> Settings:
@@ -44,14 +54,6 @@ def load_settings() -> Settings:
 
     session_secret = os.environ.get("OCEAN_ETA_SESSION_SECRET", "").strip() or _FALLBACK_SESSION_SECRET
 
-    allow_local_raw = os.environ.get("OCEAN_ETA_ALLOW_LOCAL_KEY_TEST", "").strip().lower()
-    if allow_local_raw in ("0", "false", "no"):
-        allow_local_key_test = False
-    elif allow_local_raw in ("1", "true", "yes"):
-        allow_local_key_test = env != "prod"
-    else:
-        allow_local_key_test = env != "prod"
-
     return Settings(
         env=env,
         password_hash=password_hash,
@@ -60,10 +62,9 @@ def load_settings() -> Settings:
         track17_api_key=os.environ.get("TRACK17_API_KEY", "").strip(),
         apify_api_token=os.environ.get("APIFY_API_TOKEN", "").strip(),
         apify_oocl_actor=os.environ.get("APIFY_OOCL_ACTOR", "memo23~oocl-cargo-tracking").strip(),
-        apify_cosco_actor=os.environ.get("APIFY_COSCO_ACTOR", "alpha-scraper~cosco-container-tracking-scraper").strip(),
+        apify_cosco_actor=os.environ.get("APIFY_COSCO_ACTOR", "memo23~cosco-cargo-tracking-scraper").strip(),
         apify_cma_actor=os.environ.get("APIFY_CMA_ACTOR", "memo23~cma-cgm-cargo-tracking").strip(),
         apify_evergreen_actor=os.environ.get("APIFY_EVERGREEN_ACTOR", "memo23~evergreen-cargo-tracking-scraper").strip(),
         kdocs_wps_sid=os.environ.get("KDOCS_WPS_SID", "").strip(),
         default_kdocs_url=os.environ.get("DEFAULT_KDOCS_URL", "https://www.kdocs.cn/l/ckN0Q79RzJk7").strip(),
-        allow_local_key_test=allow_local_key_test,
     )

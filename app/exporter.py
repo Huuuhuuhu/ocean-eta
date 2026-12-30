@@ -86,12 +86,10 @@ def build_export_xlsx(payload: dict) -> bytes:
                 notes.append(f"⚠️同柜表内日期不一致({' / '.join(conflicts[cno])})")
                 row_fill = fill_conflict
             qstatus = tr.get("query_status", "")
-            if qstatus == "demo":
-                notes.append("演示模拟数据")
-            elif qstatus == "unconfigured":
-                notes.append("未配置查船API Key")
+            if qstatus == "unconfigured":
+                notes.append("未配置查船API密钥")
             elif qstatus in ("not_found", "error"):
-                notes.append("暂未查到·请人工核对")
+                notes.append("未查到·请人工核对")
                 row_fill = row_fill or fill_conflict
 
             if is_ata:

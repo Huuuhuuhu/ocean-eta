@@ -406,7 +406,7 @@ body {
   gap: 12px;
 }
 
-@media (max-width: 1024px) {
+@media (max-width: 860px) {
   .kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -619,15 +619,20 @@ body {
   color: #334155;
   font-weight: 700;
   text-align: left;
-  padding: 10px 12px;
+  padding: 9px 10px;
   border-bottom: 1px solid var(--border-strong);
   white-space: nowrap;
 }
 
 .data-table tbody td {
-  padding: 10px 12px;
+  padding: 8px 10px;
   border-bottom: 1px solid var(--border);
   vertical-align: middle;
+}
+
+.col-compact-wrap {
+  max-width: 230px;
+  word-break: break-word;
 }
 
 .data-table tbody tr:hover {

@@ -719,7 +719,13 @@ function renderContainerAggregatedTable(scopedRows) {
     const tableDates = Array.from(new Set(rlist.map((x) => x.table_eta).filter(Boolean))).sort();
     const tr = state.tracks[cno] || null;
     const latestEta = tr ? tr.latest_eta : "";
-    const diffDays = calcDiffDays(tableDates[tableDates.length - 1] || "", latestEta);
+    let diffDays = null;
+    for (const d of tableDates) {
+      const cd = calcDiffDays(d, latestEta);
+      if (cd !== null && (diffDays === null || Math.abs(cd) > Math.abs(diffDays))) {
+        diffDays = cd;
+      }
+    }
     const aggInfo = {
       ...info,
       diffDays,
@@ -797,11 +803,11 @@ function renderContainerAggregatedTable(scopedRows) {
             }
           </td>
           <td>${renderDiffBadge(aggInfo.diffDays, aggInfo.isAta, tr)}</td>
-          <td>
+          <td class="col-compact-wrap">
             ${vessel || pod ? `<div><strong>${escapeHtml(vessel)}</strong>${pod ? ` <span class="badge badge-ontime">→ ${escapeHtml(pod)}</span>` : ""}</div>` : ""}
             ${latestEv ? `<div class="batch-sub">${escapeHtml(latestEv)}</div>` : `<span class="muted small">—</span>`}
           </td>
-          <td class="small">${escapeHtml(customers + moreCount)}</td>
+          <td class="small col-compact-wrap">${escapeHtml(customers + moreCount)}</td>
           <td>${renderOfficialLinks(tr)}</td>
         </tr>
       `;

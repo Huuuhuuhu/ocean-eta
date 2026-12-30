@@ -245,11 +245,12 @@ function buildContainerGroups() {
 
   const map = new Map();
   for (const r of scopedRows) {
-    if (!r.container_no) continue;
-    if (!map.has(r.container_no)) {
-      map.set(r.container_no, []);
+    const key = r.booking_no || r.container_no;
+    if (!key) continue;
+    if (!map.has(key)) {
+      map.set(key, []);
     }
-    map.get(r.container_no).push(r);
+    map.get(key).push(r);
   }
 
   const groups = [];
@@ -291,7 +292,7 @@ function buildContainerGroups() {
 
 function renderTabs() {
   const activeSheets = state.sheets.filter((s) => s.active_ocean_rows > 0);
-  const allBoxes = new Set(state.rows.map((r) => r.container_no).filter(Boolean)).size;
+  const allBoxes = new Set(state.rows.map((r) => r.booking_no || r.container_no).filter(Boolean)).size;
 
   let html = `
     <button type="button" class="tab ${state.selectedSheet === "__ALL__" ? "active" : ""}" data-sheet="__ALL__">
@@ -341,7 +342,10 @@ function renderComparisonCell(g) {
     return state.isQuerying ? `<span class="sub">查询中...</span>` : `<span class="sub">—</span>`;
   }
   if (tr.query_status === "unconfigured") {
-    return renderPortalLinks(tr, "官网查");
+    return renderPortalLinks(tr);
+  }
+  if (tr.query_status === "no_eta") {
+    return `<span class="tag tag-neutral" title="该船司对纯箱号查询隐藏预计到港日，填SO/提单号可自动查出">已装船 · 需SO号查ETA</span>${renderPortalLinks(tr)}`;
   }
   if (tr.query_status === "not_found" || tr.query_status === "error") {
     const label = tr.query_status === "error" ? (tr.error_message || "查询失败") : "未查到";
@@ -415,7 +419,10 @@ function renderAll() {
       const carrier = (tr && (tr.resolved_carrier || tr.inferred_carrier)) || g.rlist[0].explicit_carrier || "—";
       const vessel = (tr && tr.vessel_voyage) || g.rlist[0].vessel_voyage || "";
       const pod = (tr && tr.port_of_discharge) || g.rlist[0].port_of_discharge || "";
-      const subLine = [vessel, pod].filter(Boolean).join(" · ");
+      let subLine = [vessel, pod].filter(Boolean).join(" · ");
+      if (!subLine && tr && tr.query_status === "no_eta" && tr.latest_event_time) {
+        subLine = `${tr.latest_event_time.slice(0, 10)} 已装船`;
+      }
 
       let rowClass = "";
       if (g.isDelayed) rowClass = "is-delayed";

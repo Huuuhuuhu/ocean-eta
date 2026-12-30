@@ -31,9 +31,13 @@ def test_apify_four_carrier_schemas():
     eg = _parse_apify_item("EGSU9532736", {"date": "2027-01-29", "location": "Antwerp", "latestStatus": "Discharged", "vessel": "EVER ALOT", "voyage": "06W", "delivered": True}, carrier_label="Evergreen")
     assert eg is not None and eg.latest_eta == "2027-01-29" and eg.is_actual_arrival is True
 
-    # COSCO schema
-    cosco = _parse_apify_item("CSNU6373758", {"eta": "2027-01-10T00:00:00.000Z", "portOfDischarge": "Gdansk", "vessel": "COSCO PISCES", "voyage": "029W", "latestStatus": "Loaded"}, carrier_label="COSCO")
-    assert cosco is not None and cosco.latest_eta == "2027-01-10" and cosco.is_actual_arrival is False
+    # COSCO container-only schema (no ETA yet -> status=no_eta)
+    cosco = _parse_apify_item("CSNU6373758", {"eta": None, "latestStatus": "Loaded at First POL", "latestDate": "2026-11-18T07:40"}, carrier_label="COSCO")
+    assert cosco is not None and cosco.query_status == "no_eta" and cosco.is_actual_arrival is False
+
+    # COSCO already gated out at final hub (no ETA, but actual arrival -> uses latestDate)
+    cosco_done = _parse_apify_item("OOCU8041310", {"eta": None, "latestStatus": "Gate-out from Final Hub", "latestDate": "2026-12-30T07:34"}, carrier_label="COSCO")
+    assert cosco_done is not None and cosco_done.query_status == "found" and cosco_done.latest_eta == "2026-12-30" and cosco_done.is_actual_arrival is True
 
 
 def test_kdocs_sid_extraction():

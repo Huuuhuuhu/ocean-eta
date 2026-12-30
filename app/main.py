@@ -175,9 +175,10 @@ async def query_kdocs_stream(
 
         specs_by_cno: dict[str, dict[str, str]] = {}
         for r in parsed.rows:
-            if r.container_no and r.container_no not in specs_by_cno:
-                specs_by_cno[r.container_no] = {
-                    "container_no": r.container_no,
+            tkey = r.booking_no or r.container_no
+            if tkey and tkey not in specs_by_cno:
+                specs_by_cno[tkey] = {
+                    "container_no": tkey,
                     "explicit_carrier": r.explicit_carrier,
                     "vessel_voyage": r.vessel_voyage,
                     "sample_table_eta": r.table_eta,
@@ -189,7 +190,7 @@ async def query_kdocs_stream(
                 "meta": dataclasses.asdict(meta),
                 "api_ready": bool(s.track17_api_key or s.apify_api_token),
                 "sheets": [dataclasses.asdict(sh) for sh in parsed.sheets],
-                "rows": [dataclasses.asdict(r) for r in parsed.rows if r.container_no],
+                "rows": [dataclasses.asdict(r) for r in parsed.rows if (r.booking_no or r.container_no)],
                 "unique_containers": parsed.unique_containers,
                 "conflicting_containers": parsed.conflicting_containers,
             },

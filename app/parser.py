@@ -125,6 +125,7 @@ class ShipmentRow:
     raw_container_cell: str
     batch_code: str
     container_no: str
+    booking_no: str
     check_digit_valid: bool
     expected_check_digit: Optional[int]
     vessel_voyage: str
@@ -194,12 +195,13 @@ def parse_workbook_bytes(
     seen_c: set[str] = set()
 
     for r in all_rows:
-        if r.container_no:
-            if r.container_no not in seen_c:
-                seen_c.add(r.container_no)
-                ordered_containers.append(r.container_no)
+        key = r.booking_no or r.container_no
+        if key:
+            if key not in seen_c:
+                seen_c.add(key)
+                ordered_containers.append(key)
             if r.table_eta:
-                eta_sets[r.container_no].add(r.table_eta)
+                eta_sets[key].add(r.table_eta)
 
     container_table_etas = {c: sorted(dates) for c, dates in eta_sets.items()}
     conflicting = {c: dates for c, dates in container_table_etas.items() if len(dates) > 1}
@@ -282,7 +284,7 @@ def _parse_single_sheet(
     # 1. Detect header row among first 5 XML rows
     header_idx = -1
     headers: dict[str, str] = {}
-    header_keywords = {"到港时间", "预计到港时间", "柜子", "箱号", "柜号", "运单", "运单号", "用户名", "客户代码", "VAT", "VAT号", "EORI", "EORI号"}
+    header_keywords = {"到港时间", "预计到港时间", "柜子", "箱号", "柜号", "SO", "SO号", "SO号码", "订舱号", "提单号", "运单", "运单号", "用户名", "客户代码", "VAT", "VAT号", "EORI", "EORI号"}
 
     for idx in range(min(5, len(xml_rows))):
         cand = {col: _clean_header(vf[0]) for col, vf in decode_row(xml_rows[idx]).items() if vf[0]}
@@ -343,6 +345,7 @@ def _parse_single_sheet(
 
     # 3. Map remaining columns dynamically (strictly excluding EORI / VAT from container columns!)
     container_cols: list[str] = []
+    booking_cols: list[str] = []
     eori_vat_cols: set[str] = set()
     broker_col = ""
     customer_col = ""
@@ -362,11 +365,13 @@ def _parse_single_sheet(
             continue
         if h in ("柜子", "箱号", "柜号", "集装箱号", "集装箱", "柜号/箱号") or hl in ("CONTAINER", "CONTAINERNO"):
             container_cols.append(col)
+        elif hl in ("SO", "SO号", "SO号码", "BOOKING", "BOOKINGNO", "BL", "MBL", "B/L") or h in ("订舱号", "提单号", "主提单号", "船东单号"):
+            booking_cols.append(col)
         elif h in ("清关代理", "代理"):
             broker_col = broker_col or col
         elif h in ("客户代码", "用户名", "客户", "客户名称", "客户名"):
             customer_col = customer_col or col
-        elif h in ("运单号", "运单", "提单号", "单号"):
+        elif h in ("运单号", "运单", "单号"):
             waybill_col = waybill_col or col
         elif "FBA" in hl:
             fba_col = fba_col or col
@@ -403,6 +408,14 @@ def _parse_single_sheet(
         m_box = _CONTAINER_RE.search(raw_container_cell.upper())
         container_no = m_box.group(1) if m_box else ""
 
+        booking_parts: list[str] = []
+        for bcol in booking_cols:
+            if bcol not in eori_vat_cols:
+                bv = cells.get(bcol, ("", ""))[0]
+                if bv:
+                    booking_parts.append(bv.strip().upper())
+        booking_no = booking_parts[0] if booking_parts else ""
+
         # Filter out historical rows older than min_date
         if not norm_eta or norm_eta < min_date:
             continue
@@ -422,7 +435,10 @@ def _parse_single_sheet(
         cd_expected: Optional[int] = None
         if container_no:
             cd_valid, cd_expected = verify_iso6346(container_no)
-            sheet_containers.add(container_no)
+
+        track_key = booking_no or container_no
+        if track_key:
+            sheet_containers.add(track_key)
 
         active_rows.append(
             ShipmentRow(
@@ -438,6 +454,7 @@ def _parse_single_sheet(
                 raw_container_cell=raw_container_cell,
                 batch_code=batch_code,
                 container_no=container_no,
+                booking_no=booking_no,
                 check_digit_valid=cd_valid,
                 expected_check_digit=cd_expected,
                 vessel_voyage=cells.get(vessel_col, ("", ""))[0] if vessel_col else "",
@@ -455,10 +472,10 @@ def _parse_single_sheet(
         sheet_name=sheet_name,
         total_rows=len(decoded_data),
         active_ocean_rows=len(active_rows),
-        with_container_rows=sum(1 for r in active_rows if r.container_no),
+        with_container_rows=sum(1 for r in active_rows if (r.booking_no or r.container_no)),
         unique_containers=len(sheet_containers),
         skipped_non_ocean_rows=skipped_non_ocean,
         eta_column_header=chosen_eta_header,
-        container_column_headers=[headers[c] for c in container_cols],
+        container_column_headers=[headers[c] for c in (container_cols + booking_cols)],
     )
     return summary, active_rows

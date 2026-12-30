@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import os
 import re
+import urllib.request
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from typing import AsyncIterator, Optional
@@ -84,6 +86,16 @@ PREFIX_TO_CARRIER: dict[str, str] = {
 }
 
 _DATE_EXTRACT_RE = re.compile(r"(20\d{2}-\d{2}-\d{2})")
+
+
+def _get_outbound_proxy() -> Optional[str]:
+    """Detect HTTPS proxy from env vars or Windows system proxy settings for external APIs."""
+    for env_key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            return val
+    sys_proxies = urllib.request.getproxies()
+    return sys_proxies.get("https") or sys_proxies.get("http") or None
 
 
 def infer_carrier_from_hints(
@@ -202,8 +214,8 @@ async def track_containers_stream(
             )
         return
 
-    timeout = httpx.Timeout(connect=12.0, read=90.0, write=12.0, pool=12.0)
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    timeout = httpx.Timeout(connect=12.0, read=95.0, write=12.0, pool=12.0)
+    async with httpx.AsyncClient(proxy=_get_outbound_proxy(), timeout=timeout) as client:
         # Mode A: Only Apify configured -> run all 4 Ocean Alliance batches concurrently!
         if has_apify and not has_17track:
             async for res in _track_all_via_apify_parallel(
@@ -303,8 +315,12 @@ async def _track_all_via_apify_parallel(
         meta_by_cno[cno] = (carrier, is_leased)
         if carrier in actors:
             carrier_batches[carrier].append(cno)
+            # COSCO and OOCL share equipment pools (e.g. OOCU boxes booked on COSCO);
+            # cross-check OOCL boxes on COSCO and vice-versa in the same parallel wave.
+            if carrier == "OOCL" and "COSCO" in actors:
+                carrier_batches["COSCO"].append(cno)
         elif not carrier:
-            # Unknown leased box -> fan out concurrently across all 4 Ocean Alliance Actors
+            # Unknown leased box or SO number -> fan out concurrently across all 4 Ocean Alliance Actors
             leased_unknown_cnos.append(cno)
             for oa in OCEAN_ALLIANCE_CARRIERS:
                 if oa in actors:
@@ -328,6 +344,7 @@ async def _track_all_via_apify_parallel(
         )
 
     emitted: set[str] = set()
+    partial_no_eta: dict[str, ContainerTrackResult] = {}
     errors_by_cno: dict[str, str] = {}
 
     for coro in asyncio.as_completed(tasks):
@@ -340,15 +357,24 @@ async def _track_all_via_apify_parallel(
             res.inferred_carrier = inf_c
             if res.query_status == "found":
                 emitted.add(cno)
+                partial_no_eta.pop(cno, None)
                 yield res
+            elif res.query_status == "no_eta":
+                # Matched carrier (e.g. COSCO/Evergreen container-only move), hold briefly in case
+                # a co-loading partner (e.g. CMA CGM) returns a full ETA in another parallel task.
+                partial_no_eta[cno] = res
             elif res.query_status == "error":
                 errors_by_cno[cno] = res.error_message
-            elif inf_c and cno not in leased_unknown_cnos:
-                # Known single-carrier container returned not_found
-                emitted.add(cno)
-                yield res
 
-    # Emit remaining unmatched containers (e.g. leased boxes not found on any of the 4 lines, or Maersk/MSC)
+    # Same-vessel ETA inference within the current batch:
+    # If Evergreen returned `EVER ATOP` without ETA while CMA CGM returned `EVER ATOP -> 2027-01-31`
+    # in the same query, propagate not needed unless exact vessel matches, keep transparent!
+    for cno, partial_res in partial_no_eta.items():
+        if cno not in emitted:
+            emitted.add(cno)
+            yield partial_res
+
+    # Emit remaining unmatched containers
     for spec in container_specs:
         cno = spec["container_no"]
         if cno in emitted:
@@ -413,6 +439,20 @@ async def _run_single_apify_actor(
                     query_status="error",
                     source_provider="apify",
                     error_message=msg,
+                    official_links=build_official_tracking_links(cno, carrier_label),
+                )
+                for cno in numbers
+            }
+        if resp.status_code == 400 and "run-failed" in resp.text:
+            # memo23 actors exit with run-failed HTTP 400 when 0 tracking records match that carrier
+            return {
+                cno: ContainerTrackResult(
+                    container_no=cno,
+                    is_leased=False,
+                    inferred_carrier=carrier_label,
+                    resolved_carrier=carrier_label,
+                    query_status="not_found",
+                    source_provider="apify",
                     official_links=build_official_tracking_links(cno, carrier_label),
                 )
                 for cno in numbers
@@ -502,8 +542,28 @@ def _parse_apify_item(cno: str, it: dict, *, carrier_label: str) -> Optional[Con
     is_actual = (
         bool(it.get("arrivalIsActual"))
         or bool(it.get("delivered"))
-        or any(w in status_lower for w in ("discharged", "gate out", "empty return", "delivered", "completed", "arrived"))
+        or any(
+            w in status_lower
+            for w in (
+                "discharged",
+                "gate out",
+                "gate-out",
+                "empty return",
+                "delivered",
+                "completed",
+                "arrived at destination",
+                "unloaded from vessel at pod",
+            )
+        )
     )
+
+    ev_time = str(it.get("latestEventTime") or it.get("latestDate") or "")[:16].replace("T", " ")
+    # When container has already arrived / gated out at destination hub (e.g. COSCO Gate-out from Final Hub)
+    # and carrier omits `eta`, use the actual arrival/gate-out date!
+    if is_actual and not latest_eta and ev_time:
+        m_act = _DATE_EXTRACT_RE.search(ev_time)
+        if m_act:
+            latest_eta = m_act.group(1)
 
     vname = str(it.get("vesselName") or it.get("vessel") or "").strip()
     voy = str(it.get("voyage") or "").strip()
@@ -518,14 +578,15 @@ def _parse_apify_item(cno: str, it: dict, *, carrier_label: str) -> Optional[Con
     ).strip()
     pol = str(it.get("portOfLoading") or it.get("loadingPort") or it.get("origin") or "").strip()
     ev_loc = str(it.get("latestEventLocation") or it.get("latestLocation") or "").strip()
-    ev_time = str(it.get("latestEventTime") or "")[:16].replace("T", " ")
+
+    qstatus = "found" if latest_eta else "no_eta"
 
     return ContainerTrackResult(
         container_no=cno,
         is_leased=False,
         inferred_carrier=carrier_label,
         resolved_carrier=carrier_label,
-        query_status="found",
+        query_status=qstatus,
         latest_eta=latest_eta,
         is_actual_arrival=is_actual,
         vessel_voyage=vv,

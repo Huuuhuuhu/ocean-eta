@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>欧洲海运到港自动核对看板 · Ocean ETA</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- 口令登录遮罩层（仅当后端启用 OCEAN_ETA_PASSWORD_HASH 且未登录时展示） -->
+  <div id="login-overlay" class="overlay hidden">
+    <div class="login-card">
+      <div class="brand-badge">🚢 Ocean ETA</div>
+      <h1>欧洲海运到港自动核对</h1>
+      <p class="muted">请输入团队访问口令（验证通过后本机自动记住 90 天）</p>
+      <form id="login-form">
+        <input
+          type="password"
+          id="login-password"
+          placeholder="输入访问口令..."
+          autocomplete="current-password"
+          required
+        />
+        <div id="login-error" class="error-msg hidden"></div>
+        <button type="submit" class="btn btn-primary btn-block" id="login-submit-btn">
+          验证并进入看板
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- 本地联调临时 API Key 弹窗（仅 127.0.0.1 本地调试可见，线上生产自动隐藏） -->
+  <div id="keys-modal" class="overlay hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>🔑 本地联调 API Key（仅存当前进程内存，不写文件/不进 Git）</h2>
+        <button type="button" class="icon-btn" id="close-keys-modal">✕</button>
+      </div>
+      <p class="muted small">
+        线上部署时将通过 <code>server-port-deploy</code> 的 <code>age</code> 加密凭据库自动注入环境变量；本地预览可在此粘贴免费注册的 Token 测试真实查船。
+      </p>
+      <form id="keys-form">
+        <label class="field-label">
+          <span>17TRACK API Key（主力：支持 COSCO / 达飞 / 长荣 / 马士基，注册送免费额度，支持支付宝）</span>
+          <input type="password" id="input-track17-key" placeholder="粘贴 17token（可留空）" autocomplete="off" />
+        </label>
+        <label class="field-label">
+          <span>Apify API Token（专项补齐 OOCL 东方海外：免绑卡邮箱注册每月送 $5 免费额度）</span>
+          <input type="password" id="input-apify-token" placeholder="粘贴 apify_api_...（可留空）" autocomplete="off" />
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" id="cancel-keys-btn">取消</button>
+          <button type="submit" class="btn btn-primary">保存至本地内存</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 顶部主导航栏 -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-group">
+        <span class="brand-logo">🚢</span>
+        <div>
+          <div class="brand-title">欧洲海运到港期自动核对看板</div>
+          <div class="brand-subtitle" id="env-status-line">金山文档只读链接直驱 · 零复制粘贴 · 自动去重查船</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button type="button" class="btn btn-outline btn-sm hidden" id="open-keys-btn">
+          🔑 本地填 Key 联调
+        </button>
+        <button type="button" class="btn btn-ghost btn-sm hidden" id="logout-btn">
+          退出登录
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- 核心输入面板：贴入金山文档链接一键同步 -->
+    <section class="search-panel">
+      <form id="query-form" class="query-bar">
+        <div class="url-input-wrap">
+          <span class="input-prefix">📄 金山文档链接</span>
+          <input
+            type="text"
+            id="kdocs-url-input"
+            placeholder="直接贴入金山文档分享链接或微信分享文本（如 https://www.kdocs.cn/l/ckN0Q79RzJk7）"
+            required
+          />
+          <button type="button" class="clear-btn" id="clear-url-btn" title="清空输入框">✕</button>
+        </div>
+
+        <select id="lookback-select" class="select-ctrl" title="筛选表内到港时间范围">
+          <option value="0">未到港 (表内 ≥ 今天)</option>
+          <option value="7">含近 7 天应到 (防延误漏看)</option>
+          <option value="15">含近 15 天记录</option>
+          <option value="30">含近 30 天记录</option>
+        </select>
+
+        <select id="mode-select" class="select-ctrl" title="查船数据源模式">
+          <option value="live">真实 API 查船</option>
+          <option value="demo">🎭 演示模拟船期效果</option>
+        </select>
+
+        <button type="submit" class="btn btn-primary btn-lg" id="sync-btn">
+          立即同步查询
+        </button>
+
+        <button type="button" class="btn btn-secondary btn-lg" id="export-btn" disabled>
+          📥 导出核对 Excel
+        </button>
+      </form>
+
+      <!-- 历史常用链接快捷条 -->
+      <div class="history-bar" id="history-bar">
+        <span class="history-label">常用/最近表格：</span>
+        <div id="history-chips" class="history-chips"></div>
+      </div>
+
+      <!-- 实时进度与文档版本信息条 -->
+      <div id="status-banner" class="status-banner hidden">
+        <div class="status-main">
+          <span id="status-spinner" class="spinner hidden"></span>
+          <span id="status-text">准备就绪</span>
+        </div>
+        <div id="progress-track" class="progress-track hidden">
+          <div id="progress-fill" class="progress-fill" style="width: 0%"></div>
+        </div>
+      </div>
+
+      <!-- 未配置真实 API Key 时的友善提示条 -->
+      <div id="unconfigured-tip" class="notice-banner hidden">
+        <div>
+          <strong>💡 提示：</strong>金山文档实时读表与 7 项数据清洗已 <strong>100% 真实生效</strong>！当前尚未配置查船 API Key，您可以：
+          ① 点击右侧一键体验<strong>「🎭 演示模拟船期变动效果」</strong>查看完整高亮与筛选交互；或
+          ② 注册免费的 17TRACK / Apify Token 后填入联调。
+        </div>
+        <button type="button" class="btn btn-amber btn-sm" id="try-demo-btn">
+          🎭 一键预览船期变动高亮效果
+        </button>
+      </div>
+
+      <!-- 演示模式醒目标识 -->
+      <div id="demo-warning-tip" class="demo-banner hidden">
+        <span>🎭 <strong>当前为「演示模拟船期」预览模式</strong>：表格货柜、客户、运单、原到港日期全部来自线上真实金山文档，仅「最新查询 ETA/船名」为模拟演示效果，请勿用于实际清关申报。</span>
+        <button type="button" class="btn btn-outline btn-sm" id="back-live-btn">切回真实 API 模式</button>
+      </div>
+    </section>
+
+    <!-- 指标筛选卡片区（点击即一键筛选） -->
+    <section id="kpi-section" class="kpi-grid hidden">
+      <button type="button" class="kpi-card active" data-filter="all">
+        <div class="kpi-label">全部活跃海运单</div>
+        <div class="kpi-value" id="kpi-all">0</div>
+        <div class="kpi-sub" id="kpi-all-sub">独立货柜 0 个</div>
+      </button>
+
+      <button type="button" class="kpi-card kpi-rose" data-filter="changed">
+        <div class="kpi-label">🔴 到港日期变动</div>
+        <div class="kpi-value" id="kpi-changed">0</div>
+        <div class="kpi-sub" id="kpi-changed-sub">延误 0 · 提前 0</div>
+      </button>
+
+      <button type="button" class="kpi-card kpi-blue" data-filter="with_box">
+        <div class="kpi-label">🚢 已有箱号在途</div>
+        <div class="kpi-value" id="kpi-with-box">0</div>
+        <div class="kpi-sub" id="kpi-with-box-sub">含已到港(ATA) 0 票</div>
+      </button>
+
+      <button type="button" class="kpi-card kpi-amber" data-filter="attention">
+        <div class="kpi-label">⚠️ 冲突 / 待人工核对</div>
+        <div class="kpi-value" id="kpi-attention">0</div>
+        <div class="kpi-sub" id="kpi-attention-sub">表内冲突或查不到</div>
+      </button>
+
+      <button type="button" class="kpi-card kpi-muted" data-filter="no_box">
+        <div class="kpi-label">📝 待补充箱号</div>
+        <div class="kpi-value" id="kpi-no-box">0</div>
+        <div class="kpi-sub" id="kpi-no-box-sub">原表暂未填柜号</div>
+      </button>
+    </section>
+
+    <!-- 清关代理 Sheet 页签 + 视图切换 + 搜索框 -->
+    <section id="workspace-section" class="workspace-card hidden">
+      <div class="toolbar">
+        <div id="sheet-tabs" class="sheet-tabs"></div>
+
+        <div class="toolbar-right">
+          <div class="view-switch" role="group">
+            <button type="button" class="view-btn active" data-view="rows" id="view-rows-btn">
+              📋 按票明细
+            </button>
+            <button type="button" class="view-btn" data-view="containers" id="view-containers-btn">
+              📦 按柜去重聚合
+            </button>
+          </div>
+          <input
+            type="search"
+            id="table-search"
+            class="search-input"
+            placeholder="搜箱号 / 批次 / 客户 / 运单 / 客服..."
+          />
+        </div>
+      </div>
+
+      <!-- 文档元信息副栏 -->
+      <div id="file-meta-strip" class="meta-strip"></div>
+
+      <!-- 明细/聚合数据表格容器 -->
+      <div class="table-scroll">
+        <table class="data-table" id="main-table">
+          <thead id="table-thead"></thead>
+          <tbody id="table-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 初始引导空状态 -->
+    <section id="empty-hero" class="empty-hero">
+      <div class="empty-icon">📦</div>
+      <h2>贴入金山文档链接，一键核对所有在途货柜最新到港期</h2>
+      <p>
+        无需下载文件、无需复制箱号、无需申请表格编辑权限。<br />
+        自动识别活跃清关代理分表、剔除中欧铁路单、清洗批次前缀、标记<strong>延误/提前</strong>及<strong>同柜表内日期冲突</strong>。
+      </p>
+    </section>
+  </main>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

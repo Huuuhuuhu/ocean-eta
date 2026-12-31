@@ -7,7 +7,12 @@ from openpyxl import Workbook
 from fastapi.testclient import TestClient
 import pytest
 
-from app.airscript import AirScriptError, check_airscript_status, validate_webhook_url
+from app.airscript import (
+    AirScriptError,
+    _parse_airscript_http_response,
+    check_airscript_status,
+    validate_webhook_url,
+)
 from app.auth import hash_password, verify_password, create_session_token, verify_session_token
 from app.exporter import build_export_xlsx
 from app.kdocs import extract_kdocs_sid
@@ -125,8 +130,12 @@ def test_scheduler_next_0800_beijing_time():
 
 
 def test_airscript_url_validation_and_file_matching():
+    import httpx
+
     valid_url = "https://www.kdocs.cn/api/v3/ide/file/523751827098/script/V2-abc123/sync_task"
+    sid_url = "https://www.kdocs.cn/api/v3/ide/file/ckN0Q79RzJk7/script/V2-2mtnpm/sync_task"
     assert validate_webhook_url(valid_url) == valid_url
+    assert validate_webhook_url(sid_url) == sid_url
 
     with pytest.raises(AirScriptError):
         validate_webhook_url("http://www.kdocs.cn/api/v3/ide/file/1/script/2/sync_task")
@@ -137,14 +146,46 @@ def test_airscript_url_validation_and_file_matching():
     st_ok = check_airscript_status(valid_url, "tok_123", active_file_id=523751827098)
     assert st_ok["configured"] is True and st_ok["matches_file"] is True
 
-    st_mismatch = check_airscript_status(valid_url, "tok_123", active_file_id=999999999)
-    assert st_mismatch["configured"] is True and st_mismatch["matches_file"] is False
+    st_sid_ok = check_airscript_status(sid_url, "tok_123", active_sid="ckN0Q79RzJk7")
+    assert st_sid_ok["configured"] is True and st_sid_ok["matches_file"] is True
+
+    st_sid_mismatch = check_airscript_status(sid_url, "tok_123", active_sid="cAnotherDoc99")
+    assert st_sid_mismatch["configured"] is True and st_sid_mismatch["matches_file"] is False
+
+    # Verify real AirScript v3 `status: "finished"` + `data.logs` JSON extraction
+    resp_finished = httpx.Response(
+        200,
+        json={
+            "status": "finished",
+            "error": "",
+            "data": {
+                "result": "[Undefined]",
+                "logs": [
+                    {"level": "info", "args": ['{"ok":true,"updated_rows":3,"details":[]}']},
+                ],
+            },
+        },
+    )
+    parsed_ok = _parse_airscript_http_response(resp_finished)
+    assert parsed_ok["ok"] is True and parsed_ok["updated_rows"] == 3
+
+    # Verify expired/invalid token HTTP 403 `ApiTokenNotExists` raises `token_expired`
+    resp_expired = httpx.Response(
+        403,
+        json={"errno": 10000, "result": "ApiTokenNotExists"},
+    )
+    with pytest.raises(AirScriptError) as exc_info:
+        _parse_airscript_http_response(resp_expired)
+    assert exc_info.value.error_code == "token_expired"
+    assert "已过期或失效" in str(exc_info.value)
 
 
 def test_state_store_and_state_api(tmp_path, monkeypatch):
     monkeypatch.setenv("OCEAN_ETA_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("OCEAN_ETA_DISABLE_SCHEDULER", "1")
     monkeypatch.setenv("OCEAN_ETA_REQUIRE_AUTH", "0")
+    monkeypatch.setenv("KDOCS_AIRSCRIPT_WEBHOOK_URL", "")
+    monkeypatch.setenv("KDOCS_AIRSCRIPT_TOKEN", "")
 
     store = StateStore(tmp_path)
     snap_a = {
@@ -207,7 +248,9 @@ def test_state_store_and_state_api(tmp_path, monkeypatch):
             },
         )
         assert r_wb.status_code == 400
-        assert "AirScript" in r_wb.json()["detail"]
+        detail = r_wb.json()["detail"]
+        detail_msg = detail["message"] if isinstance(detail, dict) else str(detail)
+        assert "AirScript" in detail_msg
 
 
 def test_health_and_export_endpoints(monkeypatch):

@@ -808,6 +808,20 @@ body {
   color: var(--amber-text);
 }
 
+.modal-note.is-error {
+  color: var(--red-text);
+  font-weight: 500;
+}
+
+.qp-ok {
+  color: var(--green-text);
+}
+
+.qp-err {
+  color: var(--red-text);
+  font-weight: 500;
+}
+
 .modal-actions {
   display: flex;
   align-items: center;

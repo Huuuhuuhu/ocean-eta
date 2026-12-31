@@ -10,7 +10,7 @@ const state = {
   activeSid: "",
   history: [],
   syncTimeStr: "08:00",
-  writeback: { configured: false, matches_file: false, reason: "" },
+  writeback: { configured: false, matches_file: false, token_valid: null, error_code: "", reason: "" },
   quota: null,
   selectedSheet: "__ALL__",
   selectedFilter: "all", // all | changed | unfound
@@ -99,6 +99,41 @@ function renderQuota() {
   } else {
     el("qp-cycle").textContent = "每月 $5.00 免费额度";
   }
+
+  renderWritebackHealth();
+}
+
+function renderWritebackHealth() {
+  const wb = state.writeback || {};
+  const alertBar = el("airscript-alert-bar");
+  const qpWb = el("qp-writeback");
+
+  if (wb.configured && wb.token_valid === false) {
+    const msg =
+      wb.alert_message ||
+      wb.reason ||
+      "金山文档回写脚本令牌（AirScript-Token）已过期或失效，请在表格 AirScript 脚本编辑器中重新生成令牌。";
+    alertBar.textContent = msg;
+    alertBar.classList.remove("hidden");
+    if (qpWb) {
+      qpWb.textContent = wb.error_code === "token_expired" ? "令牌已过期，需重新生成" : "脚本异常，需检查";
+      qpWb.className = "qp-err";
+    }
+    return;
+  }
+
+  alertBar.classList.add("hidden");
+  if (!qpWb) return;
+  if (!wb.configured) {
+    qpWb.textContent = "未配置";
+    qpWb.className = "";
+  } else if (!wb.matches_file) {
+    qpWb.textContent = "仅对原绑定表格生效";
+    qpWb.className = "";
+  } else {
+    qpWb.textContent = "已就绪（令牌有效）";
+    qpWb.className = "qp-ok";
+  }
 }
 
 function toggleHistoryDropdown(forceOpen) {
@@ -164,6 +199,7 @@ function renderHistoryDropdown() {
           const d = await resp.json();
           if (d.snapshot) {
             state.writeback = d.writeback || state.writeback;
+            renderWritebackHealth();
             applySnapshot(d.snapshot);
           }
         }
@@ -264,7 +300,8 @@ async function init() {
   state.activeSid = info.active_sid || "";
   state.history = Array.isArray(info.history) ? info.history : [];
   state.syncTimeStr = info.sync_time_str || "08:00";
-  state.writeback = info.writeback || { configured: false, matches_file: false, reason: "" };
+  state.writeback = info.writeback || { configured: false, matches_file: false, token_valid: null, reason: "" };
+  renderWritebackHealth();
 
   if (state.activeUrl && !el("kdocs-url-input").value) {
     el("kdocs-url-input").value = state.activeUrl;
@@ -370,7 +407,10 @@ function onSseEvent(chunk) {
     state.rows = data.rows || [];
     state.queriedAt = data.queried_at || "";
     state.trigger = data.trigger || "manual";
-    if (data.writeback) state.writeback = data.writeback;
+    if (data.writeback) {
+      state.writeback = data.writeback;
+      renderWritebackHealth();
+    }
     if (Array.isArray(data.history)) state.history = data.history;
 
     syncInputButtons();
@@ -611,15 +651,18 @@ function syncWritebackModalFooter() {
 
   const noteEl = el("wb-status-note");
   const confirmBtn = el("confirm-writeback-btn");
-  const wbReady = Boolean(state.writeback && state.writeback.configured && state.writeback.matches_file);
+  const wb = state.writeback || {};
+  const tokenBroken = Boolean(wb.configured && wb.token_valid === false);
+  const wbReady = Boolean(wb.configured && wb.matches_file && !tokenBroken);
 
+  noteEl.classList.remove("is-warn", "is-error");
   if (wbReady) {
     noteEl.textContent = "仅修改对应行的「到港时间」列，不消耗查船额度";
-    noteEl.classList.remove("is-warn");
+  } else if (tokenBroken) {
+    noteEl.textContent = wb.alert_message || wb.reason || "金山文档回写脚本令牌已过期或失效";
+    noteEl.classList.add("is-error");
   } else {
-    noteEl.textContent =
-      (state.writeback && state.writeback.reason) ||
-      "尚未配置金山文档脚本令牌，配置后即可一键写入原表";
+    noteEl.textContent = wb.reason || "尚未配置金山文档脚本令牌，配置后即可一键写入原表";
     noteEl.classList.add("is-warn");
   }
 
@@ -658,7 +701,23 @@ async function submitWriteback() {
 
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
-      errEl.textContent = data.detail || `写入失败（HTTP ${resp.status}）`;
+      const detail = data.detail;
+      const errMsg =
+        (detail && typeof detail === "object" ? detail.message : detail) ||
+        `写入失败（HTTP ${resp.status}）`;
+      const errCode = detail && typeof detail === "object" ? detail.error_code : "";
+      if (errCode === "token_expired" || errCode === "script_missing") {
+        state.writeback = {
+          ...state.writeback,
+          configured: true,
+          token_valid: false,
+          error_code: errCode,
+          reason: errMsg,
+          alert_message: errMsg,
+        };
+        renderWritebackHealth();
+      }
+      errEl.textContent = errMsg;
       errEl.classList.remove("hidden");
       return;
     }

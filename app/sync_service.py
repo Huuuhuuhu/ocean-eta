@@ -7,6 +7,7 @@ import datetime
 import logging
 from typing import Any, Callable
 
+from app.airscript import probe_airscript_health
 from app.config import Settings
 from app.kdocs import fetch_kdocs_xlsx
 from app.parser import parse_workbook_bytes
@@ -117,6 +118,14 @@ async def run_full_sync(
             "tracks": tracks,
         }
         store.save_snapshot(meta.sid, snapshot, make_active=True)
+        if settings.airscript_webhook_url and settings.airscript_token:
+            await probe_airscript_health(
+                settings.airscript_webhook_url,
+                settings.airscript_token,
+                active_file_id=meta.file_id,
+                active_sid=meta.sid,
+                force_refresh=True,
+            )
         return snapshot
 
 

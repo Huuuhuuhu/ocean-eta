@@ -17,7 +17,11 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app import __version__
-from app.airscript import AirScriptError, check_airscript_status, execute_airscript_writeback
+from app.airscript import (
+    AirScriptError,
+    execute_airscript_writeback,
+    probe_airscript_health,
+)
 from app.auth import (
     SESSION_COOKIE_NAME,
     SESSION_MAX_AGE_SECONDS,
@@ -190,11 +194,14 @@ async def app_state(
     store = get_store()
     view = store.get_view_state(s.default_kdocs_url, requested_sid=sid)
     snapshot = view["snapshot"]
-    file_id = int(((snapshot or {}).get("meta") or {}).get("file_id") or 0)
-    wb_status = check_airscript_status(
+    snap_meta = (snapshot or {}).get("meta") or {}
+    file_id = int(snap_meta.get("file_id") or 0)
+    snap_sid = str(snap_meta.get("sid") or view["active_sid"] or "")
+    wb_status = await probe_airscript_health(
         s.airscript_webhook_url,
         s.airscript_token,
         active_file_id=file_id,
+        active_sid=snap_sid,
     )
     sync_time_str = f"{s.daily_sync_hour:02d}:{s.daily_sync_minute:02d}"
     next_sync = format_next_sync_label(
@@ -317,10 +324,11 @@ async def query_kdocs_stream(
             meta_dict = dataclasses.asdict(meta)
             sheets_list = [dataclasses.asdict(sh) for sh in parsed.sheets]
             rows_list = [dataclasses.asdict(r) for r in parsed.rows if (r.booking_no or r.container_no)]
-            wb_status = check_airscript_status(
+            wb_status = await probe_airscript_health(
                 s.airscript_webhook_url,
                 s.airscript_token,
                 active_file_id=meta.file_id,
+                active_sid=meta.sid,
             )
             cur_history = store.get_view_state(s.default_kdocs_url)["history"]
 
@@ -443,10 +451,14 @@ async def writeback_to_kdocs(
             token=s.airscript_token,
             updates=normalized_updates,
             active_file_id=active_file_id,
+            active_sid=body.sid.strip(),
             cutoff_date=cutoff_iso,
         )
     except AirScriptError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=400,
+            detail={"message": str(exc), "error_code": exc.error_code},
+        ) from exc
 
     # Re-fetch KDocs spreadsheet ($0 Apify cost) so UI immediately reflects updated `表内到港`
     refreshed_snapshot = None

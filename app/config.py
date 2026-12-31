@@ -28,6 +28,7 @@ _FALLBACK_SESSION_SECRET = secrets.token_hex(32)
 @dataclass(frozen=True)
 class Settings:
     env: str
+    data_dir: Path
     password_hash: str
     require_auth: bool
     session_secret: str
@@ -39,10 +40,29 @@ class Settings:
     apify_evergreen_actor: str
     kdocs_wps_sid: str
     default_kdocs_url: str
+    airscript_webhook_url: str
+    airscript_token: str
+    daily_sync_hour: int
+    daily_sync_minute: int
+    disable_scheduler: bool
+
+
+def _parse_int_env(name: str, default: int, *, low: int, high: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        val = int(raw)
+    except ValueError:
+        return default
+    return max(low, min(high, val))
 
 
 def load_settings() -> Settings:
     env = os.environ.get("OCEAN_ETA_ENV", "dev").strip().lower()
+    data_dir_raw = os.environ.get("OCEAN_ETA_DATA_DIR", "").strip()
+    data_dir = Path(data_dir_raw) if data_dir_raw else (_PROJECT_ROOT / "data")
+
     password_hash = os.environ.get("OCEAN_ETA_PASSWORD_HASH", "")
     require_auth_raw = os.environ.get("OCEAN_ETA_REQUIRE_AUTH", "").strip().lower()
     if require_auth_raw in ("1", "true", "yes"):
@@ -53,9 +73,11 @@ def load_settings() -> Settings:
         require_auth = bool(password_hash) or (env == "prod")
 
     session_secret = os.environ.get("OCEAN_ETA_SESSION_SECRET", "").strip() or _FALLBACK_SESSION_SECRET
+    disable_sched = os.environ.get("OCEAN_ETA_DISABLE_SCHEDULER", "").strip().lower() in ("1", "true", "yes")
 
     return Settings(
         env=env,
+        data_dir=data_dir,
         password_hash=password_hash,
         require_auth=require_auth,
         session_secret=session_secret,
@@ -67,4 +89,9 @@ def load_settings() -> Settings:
         apify_evergreen_actor=os.environ.get("APIFY_EVERGREEN_ACTOR", "memo23~evergreen-cargo-tracking-scraper").strip(),
         kdocs_wps_sid=os.environ.get("KDOCS_WPS_SID", "").strip(),
         default_kdocs_url=os.environ.get("DEFAULT_KDOCS_URL", "https://www.kdocs.cn/l/ckN0Q79RzJk7").strip(),
+        airscript_webhook_url=os.environ.get("KDOCS_AIRSCRIPT_WEBHOOK_URL", "").strip(),
+        airscript_token=os.environ.get("KDOCS_AIRSCRIPT_TOKEN", "").strip(),
+        daily_sync_hour=_parse_int_env("OCEAN_ETA_SYNC_HOUR", 8, low=0, high=23),
+        daily_sync_minute=_parse_int_env("OCEAN_ETA_SYNC_MINUTE", 0, low=0, high=59),
+        disable_scheduler=disable_sched,
     )

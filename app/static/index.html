@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <!-- 口令登录弹层（仅配置了口令保护且未登录时显示） -->
+  <!-- 口令登录弹层（仅开启口令保护且未登录时显示） -->
   <div id="login-overlay" class="overlay hidden">
     <div class="login-box">
       <h1>海运到港日期查询</h1>
@@ -25,6 +25,45 @@
     </div>
   </div>
 
+  <!-- 确认回写原表弹窗 -->
+  <div id="writeback-overlay" class="overlay hidden">
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="wb-modal-title">
+      <div class="modal-header">
+        <div class="modal-title" id="wb-modal-title">确认修改原表到港日期</div>
+        <button type="button" class="icon-btn" id="close-writeback-btn" aria-label="关闭">×</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="modal-table-wrap">
+          <table class="table modal-table">
+            <thead>
+              <tr>
+                <th class="col-check">
+                  <input type="checkbox" id="wb-check-all" checked />
+                </th>
+                <th>箱号</th>
+                <th>分表位置</th>
+                <th>原表日期</th>
+                <th>更新为</th>
+                <th>变动</th>
+              </tr>
+            </thead>
+            <tbody id="wb-tbody"></tbody>
+          </table>
+        </div>
+        <div id="wb-modal-error" class="error-msg modal-err hidden"></div>
+      </div>
+
+      <div class="modal-footer">
+        <div id="wb-status-note" class="modal-note"></div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-default btn-sm" id="cancel-writeback-btn">取消</button>
+          <button type="button" class="btn btn-primary btn-sm" id="confirm-writeback-btn">确认修改</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="page">
     <header class="header">
       <div class="header-title">海运到港日期查询</div>
@@ -34,28 +73,85 @@
       </div>
     </header>
 
-    <!-- 单行链接查询栏 -->
+    <!-- 顶部单行操作栏：链接输入框（带历史下拉） + 主动查询按钮 + 剩余额度与说明 -->
     <form id="query-form" class="search-row">
-      <div class="input-box">
-        <input
-          type="text"
-          id="kdocs-url-input"
-          placeholder="粘贴金山文档链接，如 https://www.kdocs.cn/l/..."
-          required
-        />
-        <button type="button" class="clear-btn" id="clear-url-btn" title="清空">×</button>
+      <div class="input-wrap" id="input-wrap">
+        <div class="input-box">
+          <input
+            type="text"
+            id="kdocs-url-input"
+            placeholder="粘贴金山文档链接，如 https://www.kdocs.cn/l/..."
+            autocomplete="off"
+            required
+          />
+          <button type="button" class="icon-btn hidden" id="clear-url-btn" title="清空输入框">×</button>
+          <button
+            type="button"
+            class="icon-btn chevron-btn hidden"
+            id="hist-toggle-btn"
+            title="历史表格记录"
+            aria-label="历史表格记录"
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+        </div>
+
+        <!-- 历史链接下拉框 -->
+        <div id="history-dropdown" class="history-dropdown hidden"></div>
       </div>
-      <button type="submit" class="btn btn-primary" id="sync-btn">查询</button>
+
+      <button
+        type="submit"
+        class="btn btn-primary"
+        id="sync-btn"
+        title="立即重新拉取在线表格并查询最新船期（约消耗 $0.06~$0.09）"
+      >查询</button>
+
+      <!-- 剩余额度与悬浮说明 -->
+      <div id="quota-box" class="quota-box hidden">
+        <span class="quota-label">余额</span>
+        <span id="quota-amount" class="mono quota-amount">—</span>
+        <span class="quota-help" tabindex="0" aria-label="额度与自动更新说明">?</span>
+
+        <div class="quota-popover" role="tooltip">
+          <div class="qp-row">
+            <span class="qp-key">自动更新</span>
+            <span id="qp-schedule">每天 08:00 自动查询当前链接</span>
+          </div>
+          <div class="qp-row">
+            <span class="qp-key">日常打开</span>
+            <span>直接显示最近一次结果，不扣费</span>
+          </div>
+          <div class="qp-row">
+            <span class="qp-key">手动查询</span>
+            <span id="qp-cost">点「查询」立即刷新，约 $0.06~$0.09/次</span>
+          </div>
+          <div class="qp-row">
+            <span class="qp-key">免费额度</span>
+            <span id="qp-cycle">每月 $5.00 免费额度</span>
+          </div>
+        </div>
+      </div>
     </form>
 
-    <!-- 仅当保存过 2 个以上不同表格时显示切换记录 -->
-    <div id="history-row" class="history-row hidden"></div>
-
-    <!-- 状态提示（仅在报错或缺少服务端密钥时显示一行） -->
+    <!-- 状态提示条（报错或回写完成反馈） -->
     <div id="notice-bar" class="notice-bar hidden"></div>
+
+    <!-- 首次尚未查询时的简洁空状态 -->
+    <div id="empty-init-box" class="empty-init-box hidden">
+      暂无缓存的查询结果，点击上方「查询」获取最新到港日期；查询后系统将在每天 08:00 自动更新该链接。
+    </div>
 
     <!-- 主结果区 -->
     <section id="result-section" class="result-card hidden">
+      <!-- 检测到可回写变动时显示的提醒横条 -->
+      <div id="writeback-bar" class="writeback-bar hidden">
+        <span id="writeback-summary"></span>
+        <button type="button" class="btn btn-primary btn-sm" id="open-writeback-btn">确认并更新表格</button>
+      </div>
+
       <div class="toolbar">
         <div id="sheet-tabs" class="sheet-tabs"></div>
 
